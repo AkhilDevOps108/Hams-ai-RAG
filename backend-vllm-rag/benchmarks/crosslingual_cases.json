@@ -1,0 +1,30 @@
+[
+  {
+    "id": "ar_query_en_doc_prompt_injection",
+    "direction": "Arabic query -> English document",
+    "query": "ما هو حقن الأوامر؟",
+    "expected_source_contains": "ragtest.pdf",
+    "expected_text_contains": "Prompt Injection"
+  },
+  {
+    "id": "en_query_en_doc_prompt_injection",
+    "direction": "English query -> English document",
+    "query": "What is prompt injection?",
+    "expected_source_contains": "ragtest.pdf",
+    "expected_text_contains": "Prompt Injection"
+  },
+  {
+    "id": "ar_query_ar_doc_ignition",
+    "direction": "Arabic query -> Arabic document",
+    "query": "ما هو مفتاح التشغيل؟",
+    "expected_source_contains": "Collins_Arabic_3000_words_and_phrases.pdf",
+    "expected_text_contains": "مفتاح التشغيل"
+  },
+  {
+    "id": "en_query_ar_doc_ignition",
+    "direction": "English query -> Arabic document",
+    "query": "What is the Arabic term for ignition key?",
+    "expected_source_contains": "Collins_Arabic_3000_words_and_phrases.pdf",
+    "expected_text_contains": "مفتاح التشغيل"
+  }
+]

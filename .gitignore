@@ -1,0 +1,16 @@
+.vscode/
+*.log
+__pycache__/
+*.pyc
+.venv/
+
+frontend/node_modules/
+frontend/dist/
+frontend/*.log
+
+backend-vllm-rag/.env
+backend-vllm-rag/.venv/
+backend-vllm-rag/server*.log
+backend-vllm-rag/data/indexes/*
+!backend-vllm-rag/data/indexes/.gitkeep
+backend-vllm-rag/data/uploads/

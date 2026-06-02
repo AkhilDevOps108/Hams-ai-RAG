@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.log
+server.out.log
+server.err.log
+data/indexes/
+data/uploads/
+docs/screenshots/

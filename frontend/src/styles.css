@@ -1,0 +1,76 @@
+body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 0; color: #172033; background: #f6f7f9; }
+.app header { background: #133c55; color: white; padding: 14px 18px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.app header h1 { margin: 0; font-size: 20px; }
+.app header label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.app header input { min-width: 180px; border: 1px solid #88a8b8; border-radius: 6px; padding: 7px 9px; }
+.app header nav { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+button { border: 1px solid #b8c2cc; background: #ffffff; color: #172033; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+button:disabled { cursor: wait; opacity: 0.7; }
+.link-button { border: 0; background: transparent; color: #0b5a7a; padding: 0; text-align: left; text-decoration: underline; }
+.app header nav button.active { background: #d9f0ff; border-color: #d9f0ff; }
+main { padding: 18px; max-width: 1100px; margin: 0 auto; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+.controls { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.controls input { flex: 1 1 280px; border: 1px solid #c8d0d8; border-radius: 6px; padding: 10px 12px; font-size: 14px; }
+.results, .answer, .history, .followups, .sources { background: white; border: 1px solid #e2e6ea; border-radius: 8px; margin-top: 12px; padding: 14px; }
+.result, .source { border-top: 1px solid #edf0f2; padding: 10px 0; }
+.result:first-child, .source:first-child { border-top: 0; }
+.meta { color: #5b6778; font-size: 12px; margin-bottom: 6px; }
+.snippet strong, .snippet b, .snippet mark { background: #fff1a8; font-weight: 700; padding: 0 2px; border-radius: 3px; }
+.latency { color: #5b6778; }
+.error { background: #fff0f0; border: 1px solid #ffc9c9; color: #8a1f1f; border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+.empty { color: #5b6778; padding: 8px 0; }
+.answer-text { white-space: pre-wrap; line-height: 1.55; }
+h3, h4 { margin: 0 0 10px; }
+ul { margin: 0; padding-left: 18px; }
+li { margin-bottom: 8px; }
+
+.interactive-workspace { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.75fr); gap: 16px; align-items: stretch; height: calc(100vh - 126px); min-height: 560px; }
+.chat-panel, .evidence-panel { background: white; border: 1px solid #dde5ec; border-radius: 8px; min-width: 0; }
+.chat-panel { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.chat-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-bottom: 1px solid #edf0f2; flex-wrap: wrap; }
+.chat-toolbar label { display: flex; align-items: center; gap: 8px; color: #5b6778; font-size: 12px; }
+.chat-toolbar input { border: 1px solid #c8d0d8; border-radius: 6px; padding: 8px 10px; min-width: 160px; }
+.chat-status, .metric-grid { display: flex; gap: 6px; flex-wrap: wrap; }
+.clear-chat-button { padding: 5px 9px; font-size: 12px; border-color: #d4a5a5; color: #8a1f1f; }
+.metric-chip { background: #eef5f8; border: 1px solid #d7e5ec; border-radius: 999px; color: #435264; font-size: 12px; padding: 5px 8px; }
+.metric-chip strong { color: #172033; font-weight: 700; }
+.rewrite-strip { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; background: #f7fafb; border-bottom: 1px solid #edf0f2; }
+.rewrite-strip span { color: #5b6778; font-size: 12px; white-space: nowrap; }
+.rewrite-strip strong { font-size: 13px; overflow-wrap: anywhere; }
+.chat-feed { flex: 1; min-height: 0; padding: 16px; overflow: auto; scroll-behavior: smooth; }
+.chat-empty { border: 1px dashed #cdd7df; border-radius: 8px; padding: 18px; }
+.chat-message { display: grid; gap: 6px; margin-bottom: 16px; max-width: 92%; }
+.chat-message.user { margin-left: auto; justify-items: end; }
+.chat-role { color: #5b6778; font-size: 12px; font-weight: 700; }
+.chat-bubble-text, .rag-answer { border: 1px solid #dde5ec; border-radius: 8px; padding: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.chat-message.user .chat-bubble-text { background: #e8f4fb; border-color: #cce4f1; }
+.chat-message.assistant .rag-answer { background: #ffffff; }
+.rag-answer { display: grid; gap: 12px; }
+.rag-answer-section { border-top: 1px solid #edf0f2; padding-top: 10px; }
+.rag-answer-section:first-child { border-top: 0; padding-top: 0; }
+.rag-answer-section h4 { color: #324255; font-size: 13px; margin-bottom: 6px; }
+.chat-thinking { color: #435264; background: #f7fafb; border: 1px solid #dde5ec; border-radius: 8px; padding: 12px; width: fit-content; }
+.followup-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 12px; }
+.followup-chip { background: #f7fbff; border-color: #c9dceb; color: #0b4e6a; text-align: left; }
+.composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 12px; border-top: 1px solid #edf0f2; background: white; }
+.composer textarea { resize: vertical; border: 1px solid #c8d0d8; border-radius: 8px; padding: 10px 12px; font: inherit; min-height: 44px; max-height: 160px; }
+.composer button { min-width: 84px; }
+.evidence-panel { display: grid; gap: 14px; padding: 14px; height: 100%; overflow: auto; align-content: start; }
+.evidence-panel section { display: grid; gap: 10px; }
+.evidence-panel h3 { font-size: 15px; margin: 0; }
+.citation-card, .source-compact { border: 1px solid #e2e8ee; border-radius: 8px; padding: 10px; background: #fbfcfd; }
+.citation-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 12px; }
+.citation-top span { color: #5b6778; white-space: nowrap; }
+.citation-card p, .source-compact p { margin: 8px 0 0; line-height: 1.45; overflow-wrap: anywhere; }
+.retrieval-details { border-top: 1px solid #edf0f2; padding-top: 12px; }
+.retrieval-details summary { cursor: pointer; font-weight: 700; color: #324255; margin-bottom: 10px; }
+
+@media (max-width: 900px) {
+  .interactive-workspace { grid-template-columns: 1fr; }
+  .chat-panel { min-height: 70vh; }
+  .evidence-panel { max-height: none; }
+  .composer { grid-template-columns: 1fr; }
+}

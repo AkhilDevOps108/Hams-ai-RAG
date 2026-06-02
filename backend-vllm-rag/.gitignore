@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+data/indexes/*
+!data/indexes/.gitkeep
+.venv/
+venv/

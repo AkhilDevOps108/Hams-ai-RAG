@@ -1,0 +1,87 @@
+services:
+  rag-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    env_file:
+      - .env
+    environment:
+      INDEX_DIR: /app/data/indexes
+    ports:
+      - "${RAG_API_PORT:-8080}:8080"
+    volumes:
+      - ./data:/app/data
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8080}
+    ports:
+      - "5173:80"
+    depends_on:
+      - rag-api
+
+  ngen-vllm:
+    profiles:
+      - local-gpu
+    image: vllm/vllm-openai:latest
+    command:
+      - --model
+      - ${LLM_MODEL:-NGen-4OW-4B-Thinking}
+      - --served-model-name
+      - ${LLM_MODEL:-NGen-4OW-4B-Thinking}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --trust-remote-code
+      - --max-model-len
+      - "32768"
+    ports:
+      - "${LLM_PORT:-8000}:8000"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  embedding-vllm:
+    profiles:
+      - local-gpu
+    image: vllm/vllm-openai:latest
+    command:
+      - --model
+      - ${EMBED_MODEL:-Akhil109/bge-m3-enterprise}
+      - --served-model-name
+      - ${EMBED_MODEL:-Akhil109/bge-m3-enterprise}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --task
+      - embed
+      - --trust-remote-code
+    ports:
+      - "${EMBED_PORT:-8001}:8001"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  hf-cache:
