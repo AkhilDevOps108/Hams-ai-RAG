@@ -24,6 +24,8 @@ load_local_env()
 class Settings:
     llm_provider: str = os.getenv("LLM_PROVIDER", "vllm")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "http://localhost:8000/v1")
+    tnsa_base_url: str = os.getenv("TNSA_BASE_URL", "https://api.tnsaai.com")
+    tnsa_api_key: str = os.getenv("TNSA_API_KEY", "")
     embed_base_url: str = os.getenv("EMBED_BASE_URL", "http://localhost:8001/v1")
     rerank_base_url: str = os.getenv("RERANK_BASE_URL", "http://localhost:8002")
 
@@ -32,8 +34,15 @@ class Settings:
     rerank_model: str = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 
     index_dir: Path = Path(os.getenv("INDEX_DIR", "data/indexes"))
-    max_context_chars: int = int(os.getenv("MAX_CONTEXT_CHARS", "12000"))
-    request_timeout: float = float(os.getenv("REQUEST_TIMEOUT", "120"))
+    max_context_chars: int = int(os.getenv("MAX_CONTEXT_CHARS", "1800"))
+    request_timeout: float = float(os.getenv("REQUEST_TIMEOUT", "90"))
+    max_generation_tokens: int = int(os.getenv("MAX_GENERATION_TOKENS", "180"))
+    generation_timeout_seconds: float = float(os.getenv("GENERATION_TIMEOUT_SECONDS", "60"))
+    retrieval_pool_size: int = int(os.getenv("RETRIEVAL_POOL_SIZE", "8"))
+    enable_dense_retrieval: bool = os.getenv("ENABLE_DENSE_RETRIEVAL", "1") == "1"
+    enable_llm_query_expansion: bool = os.getenv("ENABLE_LLM_QUERY_EXPANSION", "0") == "1"
+    enable_llm_rewrite: bool = os.getenv("ENABLE_LLM_REWRITE", "0") == "1"
+    enable_followup_generation: bool = os.getenv("ENABLE_FOLLOWUP_GENERATION", "0") == "1"
 
 
 settings = Settings()

@@ -17,7 +17,7 @@ export default function QuickSearch({ collection }){
     try {
       const res = await quickSearch(collection, q, 10)
       const t1 = performance.now()
-      setLatency((t1-t0).toFixed(1))
+      setLatency(((res.latency_ms && res.latency_ms.total) || (t1-t0)).toFixed(1))
       setResults(res.results || [])
       setSearched(true)
     } catch (err) {

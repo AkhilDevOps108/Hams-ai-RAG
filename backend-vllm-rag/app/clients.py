@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import httpx
 
 from .settings import settings
@@ -11,8 +12,66 @@ import numpy as np
 USE_MOCK = os.getenv("MOCK_SERVICES", "0") == "1"
 
 
+def using_tnsa() -> bool:
+    return settings.llm_provider.lower() == "tnsa"
+
+
 def using_mock_services() -> bool:
     return USE_MOCK
+
+
+def extract_tnsa_text(body: object) -> str:
+    if isinstance(body, str):
+        return body
+    if not isinstance(body, dict):
+        raise ValueError(f"Unsupported TNSA response type: {type(body).__name__}")
+    for key in ("text", "response", "answer", "output", "completion"):
+        value = body.get(key)
+        if isinstance(value, str):
+            return value
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices:
+        choice = choices[0]
+        if isinstance(choice, dict):
+            message = choice.get("message")
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                return message["content"]
+            for key in ("text", "content"):
+                value = choice.get(key)
+                if isinstance(value, str):
+                    return value
+    data = body.get("data")
+    if isinstance(data, dict):
+        return extract_tnsa_text(data)
+    raise ValueError(f"Could not find generated text in TNSA response keys: {sorted(body.keys())}")
+
+
+def extract_tnsa_sse_text(raw: str) -> str:
+    pieces: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            pieces.append(payload)
+            continue
+        if not isinstance(event, dict):
+            continue
+        # Skip reasoning-only tokens; keep answer deltas.
+        for key in ("answer", "response", "text", "content", "token", "delta", "output"):
+            value = event.get(key)
+            if isinstance(value, str):
+                pieces.append(value)
+                break
+    text = "".join(pieces).strip()
+    if not text:
+        raise ValueError("TNSA response contained no answer text.")
+    return text
 
 
 async def complete_prompt(
@@ -24,10 +83,44 @@ async def complete_prompt(
     history: list[dict] | None = None,
     chat_id: str | None = None,
 ) -> str:
+    max_tokens = min(max_tokens, settings.max_generation_tokens)
     messages = [{"role": "system", "content": system or "You are a helpful assistant."}]
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": prompt})
+
+    if using_tnsa():
+        if not settings.tnsa_api_key:
+            raise ValueError("TNSA_API_KEY is required when LLM_PROVIDER=tnsa.")
+        full_prompt = f"{system}\n\n{prompt}" if system else prompt
+        payload = {
+            "model": settings.llm_model,
+            "prompt": full_prompt,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": False,
+        }
+        if history:
+            payload["history"] = history
+        if chat_id:
+            payload["chat_id"] = chat_id
+        headers = {
+            "x-api-key": settings.tnsa_api_key,
+            "Content-Type": "application/json",
+        }
+        timeout = httpx.Timeout(
+            timeout=settings.request_timeout,
+            connect=min(8.0, settings.request_timeout),
+            read=settings.request_timeout,
+            write=min(15.0, settings.request_timeout),
+        )
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{settings.tnsa_base_url.rstrip('/')}/infer", headers=headers, json=payload)
+            resp.raise_for_status()
+        try:
+            return extract_tnsa_text(resp.json())
+        except ValueError:
+            return extract_tnsa_sse_text(resp.text)
 
     payload = {
         "model": settings.llm_model,
@@ -74,25 +167,46 @@ async def embed_texts(texts: list[str], *, input_type: str = "passage") -> list[
     payload = {"model": settings.embed_model, "input": prepared_texts}
     async with httpx.AsyncClient(timeout=settings.request_timeout) as client:
         base_url = settings.embed_base_url.rstrip("/")
-        try:
-            resp = await client.post(f"{base_url}/embeddings", json=payload)
-            if resp.status_code != 404:
+        openai_urls = [f"{base_url}/embeddings"]
+        if not base_url.endswith("/v1"):
+            openai_urls.append(f"{base_url}/v1/embeddings")
+        last_error: Exception | None = None
+        for url in openai_urls:
+            try:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 404:
+                    continue
                 resp.raise_for_status()
                 data = resp.json()["data"]
                 data = sorted(data, key=lambda item: item["index"])
                 return [item["embedding"] for item in data]
-        except httpx.HTTPStatusError:
-            raise
-        except httpx.HTTPError:
-            raise
+            except httpx.HTTPError as exc:
+                last_error = exc
+                if not isinstance(exc, httpx.HTTPStatusError):
+                    break
 
         embeddings = []
-        for text in prepared_texts:
-            resp = await client.post(f"{base_url}/embed", json={"text": text})
-            resp.raise_for_status()
-            body = resp.json()
-            embeddings.append(body["embedding"])
-        return embeddings
+        simple_urls = [f"{base_url}/embed"]
+        if base_url.endswith("/v1"):
+            simple_urls.append(f"{base_url[:-3]}/embed")
+        for url in simple_urls:
+            try:
+                embeddings = []
+                for text in prepared_texts:
+                    resp = await client.post(url, json={"text": text})
+                    if resp.status_code == 404:
+                        raise httpx.HTTPStatusError("not found", request=resp.request, response=resp)
+                    resp.raise_for_status()
+                    body = resp.json()
+                    embeddings.append(body["embedding"])
+                return embeddings
+            except httpx.HTTPStatusError as exc:
+                last_error = exc
+                if exc.response.status_code != 404:
+                    raise
+        if last_error:
+            raise last_error
+        raise ValueError(f"No embedding endpoint found under {base_url}")
 
 
 async def rerank(query: str, documents: list[str]) -> list[float]:
@@ -118,7 +232,13 @@ async def rerank(query: str, documents: list[str]) -> list[float]:
         "query": query,
         "documents": documents,
     }
-    async with httpx.AsyncClient(timeout=settings.request_timeout) as client:
+    timeout = httpx.Timeout(
+        timeout=min(8.0, settings.request_timeout),
+        connect=min(3.0, settings.request_timeout),
+        read=min(8.0, settings.request_timeout),
+        write=min(5.0, settings.request_timeout),
+    )
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(f"{settings.rerank_base_url}/rerank", json=payload)
         if resp.status_code == 404:
             return await score_pairs(query, documents)
@@ -140,7 +260,13 @@ async def score_pairs(query: str, documents: list[str]) -> list[float]:
         "text_1": [query] * len(documents),
         "text_2": documents,
     }
-    async with httpx.AsyncClient(timeout=settings.request_timeout) as client:
+    timeout = httpx.Timeout(
+        timeout=min(8.0, settings.request_timeout),
+        connect=min(3.0, settings.request_timeout),
+        read=min(8.0, settings.request_timeout),
+        write=min(5.0, settings.request_timeout),
+    )
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(f"{settings.rerank_base_url}/score", json=payload)
         resp.raise_for_status()
 
@@ -165,14 +291,13 @@ async def chat_answer(question: str, context: str, *, temperature: float, max_to
         f"{question}\n\n"
         "Use this exact format:\n"
         "Summary:\n"
-        "- 1-2 short sentences that directly answer the question.\n\n"
+        "- One short sentence that directly answers the question.\n\n"
         "Key Points:\n"
         "1. First important point with citation.\n"
         "2. Second important point with citation.\n"
-        "3. Continue only as needed.\n\n"
         "Missing Or Not Found:\n"
         "- State only what is missing from the retrieved context, or write \"None\".\n\n"
-        "Keep the answer concise. Do not use markdown tables. Include citation markers like [1] tied to the context chunks."
+        "Keep the answer under 90 words. Do not use markdown tables. Include citation markers like [1] tied to the context chunks."
     )
     if USE_MOCK:
         # Very small template-based response using context and question

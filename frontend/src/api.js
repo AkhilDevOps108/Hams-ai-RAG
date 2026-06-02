@@ -28,7 +28,7 @@ export async function uploadPdf(collection, file) {
   return parseResponse(resp)
 }
 
-export async function smartQuery(collection, question, top_k=8, rerank_top_k=4){
+export async function smartQuery(collection, question, top_k=3, rerank_top_k=0){
   const resp = await fetch(`${API_BASE}/v1/rag/query`, {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({collection, question, top_k, rerank_top_k})
@@ -36,7 +36,7 @@ export async function smartQuery(collection, question, top_k=8, rerank_top_k=4){
   return parseResponse(resp)
 }
 
-export async function interactive(session_id, user_message, collection='default', top_k=8, rerank_top_k=4){
+export async function interactive(session_id, user_message, collection='default', top_k=3, rerank_top_k=0){
   const resp = await fetch(`${API_BASE}/v1/rag/interactive`, {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({session_id, user_message, collection, top_k, rerank_top_k})

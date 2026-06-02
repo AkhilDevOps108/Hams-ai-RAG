@@ -76,6 +76,10 @@ function Metric({ label, value }) {
   return <span className="metric-chip">{label}: <strong>{value ?? '-'}</strong></span>
 }
 
+function formatMs(value) {
+  return Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)} ms` : '-'
+}
+
 export default function InteractiveSearch({ collection }){
   const [sessionId, setSessionId] = useState('session1')
   const [msg, setMsg] = useState('')
@@ -109,7 +113,7 @@ export default function InteractiveSearch({ collection }){
     setHistory(current => [...current, {role: 'user', text}])
     const t0 = performance.now()
     try {
-      const res = await interactive(sessionId, text, collection, 8, 4)
+      const res = await interactive(sessionId, text, collection, 3, 0)
       const t1 = performance.now()
       setLatency((t1-t0).toFixed(1))
       setHistory(res.session_history || [])
@@ -157,6 +161,8 @@ export default function InteractiveSearch({ collection }){
           <div className="chat-status">
             {meta && <Metric label="Turn" value={meta.turn} />}
             {meta && <Metric label="Lang" value={meta.language} />}
+            {meta && <Metric label="Retrieval" value={formatMs(meta.latency.retrieval)} />}
+            {meta && <Metric label="Generation" value={formatMs(meta.latency.generation_total)} />}
             {latency && <Metric label="Round trip" value={`${latency} ms`} />}
             <button className="clear-chat-button" onClick={clearChat} disabled={loading}>Clear</button>
           </div>

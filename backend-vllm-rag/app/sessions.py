@@ -29,5 +29,10 @@ class InMemorySessionStore:
             if session_id in self._store:
                 del self._store[session_id]
 
+    def clear_all(self) -> None:
+        """Remove all stored sessions."""
+        with self._lock:
+            self._store.clear()
+
 
 store = InMemorySessionStore()

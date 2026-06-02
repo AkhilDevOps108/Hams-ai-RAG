@@ -33,7 +33,8 @@ li { margin-bottom: 8px; }
 .chat-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-bottom: 1px solid #edf0f2; flex-wrap: wrap; }
 .chat-toolbar label { display: flex; align-items: center; gap: 8px; color: #5b6778; font-size: 12px; }
 .chat-toolbar input { border: 1px solid #c8d0d8; border-radius: 6px; padding: 8px 10px; min-width: 160px; }
-.chat-status, .metric-grid { display: flex; gap: 6px; flex-wrap: wrap; }
+.chat-status, .metric-grid, .latency-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.latency-row { flex: 1 1 100%; align-items: center; }
 .clear-chat-button { padding: 5px 9px; font-size: 12px; border-color: #d4a5a5; color: #8a1f1f; }
 .metric-chip { background: #eef5f8; border: 1px solid #d7e5ec; border-radius: 999px; color: #435264; font-size: 12px; padding: 5px 8px; }
 .metric-chip strong { color: #172033; font-weight: 700; }

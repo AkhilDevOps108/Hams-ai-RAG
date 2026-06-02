@@ -16,6 +16,8 @@ from .text_utils import normalize_search_text, repair_text
 from .store import load_index
 
 TOKEN_PATTERN = r"[A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u06F0-\u06F9]+"
+_WHOOSH_CACHE: dict[str, tuple[float, object]] = {}
+_TEXT_CACHE: dict[str, tuple[float, list[dict]]] = {}
 
 ENGLISH_STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does",
@@ -46,6 +48,28 @@ ARABIC_STOPWORDS = {
 def index_dir_for(collection: str) -> Path:
     root = settings.index_dir / collection
     return root / "whoosh"
+
+
+def cached_text_chunks(collection: str) -> list[dict]:
+    chunks_path = settings.index_dir / collection / "chunks.jsonl"
+    mtime = chunks_path.stat().st_mtime if chunks_path.exists() else 0.0
+    cached = _TEXT_CACHE.get(collection)
+    if cached and cached[0] == mtime:
+        return cached[1]
+
+    chunks, _ = load_index(collection)
+    prepared = []
+    for chunk in chunks:
+        text = str(chunk.get("text", ""))
+        prepared.append({
+            "id": int(chunk.get("id", 0)),
+            "source": str(chunk.get("source", "")),
+            "page": int(chunk.get("page", 0)),
+            "text": text,
+            "normalized": normalize_search_text(text.lower()),
+        })
+    _TEXT_CACHE[collection] = (mtime, prepared)
+    return prepared
 
 
 def clean_query(query: str) -> str:
@@ -233,15 +257,66 @@ def text_match_count(text: str, query: str) -> int:
     return sum(1 for term in text_query_terms(query) if term in normalized)
 
 
+def search_text_collection(collection: str, query: str, top_k: int) -> List[dict]:
+    terms = text_query_terms(query)
+    if not terms:
+        return []
+
+    chunks = cached_text_chunks(collection)
+    phrase = normalize_search_text(clean_query(query).lower())
+    scored: list[tuple[float, dict, list[str]]] = []
+    for chunk in chunks:
+        normalized = str(chunk["normalized"])
+        matched_terms = [term for term in terms if term in normalized]
+        if not matched_terms:
+            continue
+        score = float(len(matched_terms) * 8)
+        if len(phrase) >= 6 and phrase in normalized:
+            score += 20.0
+        score += sum(len(term) for term in matched_terms) / 20.0
+        scored.append((score, {
+            "doc_id": str(chunk["source"]),
+            "chunk_id": int(chunk["id"]),
+            "text": str(chunk["text"]),
+            "score": score,
+            "page": int(chunk["page"]),
+            "_matched_terms": len(matched_terms),
+        }, matched_terms))
+
+    if not scored:
+        return []
+    if len(terms) > 1 and any(item["_matched_terms"] > 1 for _, item, _ in scored):
+        scored = [(score, item, matched) for score, item, matched in scored if item["_matched_terms"] > 1]
+    scored.sort(key=lambda item: item[0], reverse=True)
+    results: list[dict] = []
+    seen: set[tuple[str, int, str]] = set()
+    for _, item, _ in scored:
+        text = item.pop("text")
+        item["snippet"] = highlighted_text_snippet(text, query)
+        key = (
+            item["doc_id"],
+            item["page"],
+            normalize_search_text(item["snippet"])[:160],
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        item.pop("_matched_terms", None)
+        results.append(item)
+        if len(results) >= top_k:
+            break
+    return results
+
+
 def search_arabic_collection(collection: str, query: str, top_k: int) -> List[dict]:
-    chunks, _ = load_index(collection)
+    chunks = cached_text_chunks(collection)
     variants = arabic_query_variants(query)
     query_terms = arabic_query_terms(variants)
 
     scored: list[tuple[float, dict]] = []
     for chunk in chunks:
-        text = repair_text(str(chunk.get("text", "")))
-        normalized = normalize_search_text(text)
+        text = str(chunk["text"])
+        normalized = str(chunk["normalized"])
         compact = re.sub(r"\s+", "", normalized)
         score = 0.0
         matched_terms = 0
@@ -321,6 +396,22 @@ def index_collection(collection: str, chunks: list[dict]) -> None:
             content_norm=normalize_search_text(str(chunk.get("text", ""))),
         )
     writer.commit()
+    _WHOOSH_CACHE.pop(collection, None)
+
+
+def open_collection_index(collection: str):
+    dirpath = index_dir_for(collection)
+    if not dirpath.exists() or not index.exists_in(str(dirpath)):
+        raise FileNotFoundError(f"Whoosh index not found for collection: {collection}")
+
+    toc_files = list(dirpath.glob("*.toc"))
+    mtime = max((path.stat().st_mtime for path in toc_files), default=dirpath.stat().st_mtime)
+    cached = _WHOOSH_CACHE.get(collection)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    ix = index.open_dir(str(dirpath))
+    _WHOOSH_CACHE[collection] = (mtime, ix)
+    return ix
 
 
 def search_collection(collection: str, query: str, top_k: int = 10) -> List[dict]:
@@ -328,12 +419,12 @@ def search_collection(collection: str, query: str, top_k: int = 10) -> List[dict
         arabic_results = search_arabic_collection(collection, query, top_k)
         if arabic_results:
             return arabic_results
+    else:
+        text_results = search_text_collection(collection, query, top_k)
+        if text_results:
+            return text_results
 
-    dirpath = index_dir_for(collection)
-    if not dirpath.exists() or not index.exists_in(str(dirpath)):
-        raise FileNotFoundError(f"Whoosh index not found for collection: {collection}")
-
-    ix = index.open_dir(str(dirpath))
+    ix = open_collection_index(collection)
     search_field = "content_norm" if "content_norm" in ix.schema.names() else "content"
     parser = QueryParser(search_field, schema=ix.schema, group=OrGroup)
     cleaned = clean_query(query)

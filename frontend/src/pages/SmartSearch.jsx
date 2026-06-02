@@ -16,9 +16,13 @@ export default function SmartSearch({ collection }){
     setError('')
     const t0 = performance.now()
     try {
-      const res = await smartQuery(collection, q, 8, 4)
+      const res = await smartQuery(collection, q, 3, 0)
       const t1 = performance.now()
-      setLatency((t1-t0).toFixed(1))
+      setLatency({
+        retrieval: res.latency_ms?.retrieval,
+        generation: res.latency_ms?.generation_total,
+        total: res.latency_ms?.total ?? (t1 - t0)
+      })
       setAnswer(res.answer)
       setSources(res.sources || [])
       setSearched(true)
@@ -37,7 +41,13 @@ export default function SmartSearch({ collection }){
       <div className="controls">
         <input value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && run()} placeholder="Ask a question" />
         <button onClick={run} disabled={loading}>{loading ? 'Thinking...' : 'Ask'}</button>
-        {latency && <span className="latency">{latency} ms</span>}
+        {latency && (
+          <div className="latency-row">
+            <span className="metric-chip">Retrieval: <strong>{formatMs(latency.retrieval)}</strong></span>
+            <span className="metric-chip">Generation: <strong>{formatMs(latency.generation)}</strong></span>
+            <span className="metric-chip">Total: <strong>{formatMs(latency.total)}</strong></span>
+          </div>
+        )}
       </div>
       {error && <div className="error">{error}</div>}
       {searched && !loading && !error && !answer && (
@@ -60,4 +70,8 @@ export default function SmartSearch({ collection }){
       )}
     </div>
   )
+}
+
+function formatMs(value) {
+  return Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)} ms` : '-'
 }

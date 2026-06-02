@@ -144,34 +144,90 @@ async def rag_search(req: SearchRequest) -> SearchResponse:
 
 @app.post("/v1/search/quick", response_model=QuickSearchResponse)
 async def quick_search(req: QuickSearchRequest) -> QuickSearchResponse:
+    started = time.perf_counter()
+    preprocessing_started = time.perf_counter()
+    language = detect_language(req.query)
+    preprocessing_ms = elapsed_ms(preprocessing_started)
+    search_started = time.perf_counter()
     try:
         results = await asyncio.to_thread(search_quick.search_collection, req.collection, req.query, req.top_k)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return QuickSearchResponse(results=results)
+    search_ms = elapsed_ms(search_started)
+    return QuickSearchResponse(
+        query=req.query,
+        language_detected=language,
+        results=[format_quick_result(result) for result in results],
+        latency_ms={
+            "preprocessing": preprocessing_ms,
+            "search": search_ms,
+            "total": elapsed_ms(started),
+        },
+    )
 
 
 @app.post("/v1/rag/query", response_model=QueryResponse)
 async def rag_query(req: QueryRequest) -> QueryResponse:
+    started = time.perf_counter()
+    language = detect_language(req.question)
+    retrieval_started = time.perf_counter()
     chunks = await retrieve(req.collection, req.question, req.top_k, req.rerank_top_k)
+    retrieval_ms = elapsed_ms(retrieval_started)
+    if not chunks:
+        answer = fallback_grounded_answer(req.question, chunks, language, error="no retrieved context")
+        return QueryResponse(
+            query=req.question,
+            language_detected=language,
+            answer=answer,
+            citations=[],
+            sources=[],
+            latency_ms={
+                "retrieval": retrieval_ms,
+                "rerank": 0.0,
+                "time_to_first_token": 0.0,
+                "generation_total": 0.0,
+                "total": elapsed_ms(started),
+            },
+        )
     context, citations_map = build_context(chunks)
     # include citation map in prompt context so model can reference [1],[2]
     citation_lines = "\n".join(f"[{i+1}] => {m['source']} p.{m['page']}" for i, m in enumerate(citations_map))
     full_context = f"Citation map:\n{citation_lines}\n\n{context}"
+    generation_started = time.perf_counter()
     try:
-        answer = await chat_answer(
-            req.question,
-            full_context,
-            temperature=req.temperature,
-            max_tokens=req.max_tokens,
+        answer = await asyncio.wait_for(
+            chat_answer(
+                req.question,
+                full_context,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+            ),
+            timeout=settings.generation_timeout_seconds,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc) or repr(exc)) from exc
-    return QueryResponse(answer=answer, sources=chunks)
+        answer = fallback_grounded_answer(req.question, chunks, language, error=str(exc) or repr(exc))
+    generation_ms = elapsed_ms(generation_started)
+    return QueryResponse(
+        query=req.question,
+        language_detected=language,
+        answer=answer,
+        citations=build_citations(chunks),
+        sources=chunks,
+        latency_ms={
+            "retrieval": retrieval_ms,
+            "rerank": 0.0,
+            "time_to_first_token": generation_ms,
+            "generation_total": generation_ms,
+            "total": elapsed_ms(started),
+        },
+    )
 
 
 async def retrieve(collection: str, query: str, top_k: int, rerank_top_k: int) -> list[SourceChunk]:
     try:
+        top_k = max(1, min(top_k, 12))
+        rerank_top_k = max(0, min(rerank_top_k, 12))
+        pool_size = max(top_k, rerank_top_k, settings.retrieval_pool_size)
         retrieval_query = await expand_retrieval_query(query)
         if using_mock_services():
             quick_hits = await asyncio.to_thread(search_quick.search_collection, collection, retrieval_query, top_k)
@@ -183,10 +239,8 @@ async def retrieve(collection: str, query: str, top_k: int, rerank_top_k: int) -
                 candidates = candidates[:rerank_top_k]
             return candidates
 
-        query_embedding = (await embed_texts([retrieval_query], input_type="query"))[0]
-        dense_candidates = search(collection, query_embedding, max(top_k, rerank_top_k, 10))
         try:
-            quick_hits = await asyncio.to_thread(search_quick.search_collection, collection, retrieval_query, max(top_k, rerank_top_k, 10))
+            quick_hits = await asyncio.to_thread(search_quick.search_collection, collection, retrieval_query, pool_size)
             keyword_candidates = chunks_by_ids(
                 collection,
                 [(int(hit["chunk_id"]), float(hit["score"])) for hit in quick_hits],
@@ -194,7 +248,21 @@ async def retrieve(collection: str, query: str, top_k: int, rerank_top_k: int) -
         except Exception:
             keyword_candidates = []
 
-        candidates = merge_hybrid_candidates(dense_candidates, keyword_candidates, limit=max(top_k, rerank_top_k, 10))
+        dense_candidates = []
+        dense_error = ""
+        if settings.enable_dense_retrieval:
+            try:
+                query_embedding = (await embed_texts([retrieval_query], input_type="query"))[0]
+                dense_candidates = search(collection, query_embedding, pool_size)
+            except Exception as exc:
+                dense_error = str(exc) or repr(exc)
+                dense_candidates = []
+
+        candidates = merge_hybrid_candidates(dense_candidates, keyword_candidates, limit=pool_size)
+        if not candidates and keyword_candidates:
+            candidates = keyword_candidates[:pool_size]
+        if not candidates and settings.enable_dense_retrieval and dense_error:
+            raise ValueError(f"Dense retrieval failed because the embedding service is unavailable: {dense_error}")
         if rerank_top_k > 0 and candidates:
             hybrid_scores = {chunk.id: chunk.score for chunk in candidates}
             try:
@@ -206,7 +274,7 @@ async def retrieve(collection: str, query: str, top_k: int, rerank_top_k: int) -
                     chunk.score = blended_relevance_score(hybrid_scores.get(chunk.id, 0.0), float(score))
                 candidates.sort(key=lambda chunk: chunk.score, reverse=True)
             candidates = candidates[:rerank_top_k]
-        return candidates
+        return candidates[:top_k]
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -224,9 +292,12 @@ async def expand_retrieval_query(query: str) -> str:
         if any(term in normalized or term in normalized_compact for term in variants):
             expansions.append(expansion)
 
-    llm_expansion = await bilingual_query_expansion(query)
-    if llm_expansion and llm_expansion.strip() != query.strip():
-        expansions.append(llm_expansion.strip())
+    expansions.extend(static_bilingual_expansions(normalized, normalized_compact))
+
+    if settings.enable_llm_query_expansion:
+        llm_expansion = await bilingual_query_expansion(query)
+        if llm_expansion and llm_expansion.strip() != query.strip():
+            expansions.append(llm_expansion.strip())
 
     unique_expansions = []
     seen = {query.strip().lower()}
@@ -239,6 +310,40 @@ async def expand_retrieval_query(query: str) -> str:
     if not unique_expansions:
         return query
     return f"{query} {' '.join(unique_expansions)}"
+
+
+def static_bilingual_expansions(normalized: str, normalized_compact: str) -> list[str]:
+    fast_mappings = [
+        (("\u062f\u064a \u0628\u064a \u0633\u0643\u0627\u0646", "\u062f\u064a\u0628\u064a\u0633\u0643\u0627\u0646", "dbscan"), "DBSCAN density based clustering headers footers bounding boxes"),
+        (("\u0643\u062b\u0627\u0641\u0647", "\u0627\u0644\u0643\u062b\u0627\u0641\u0647"), "density"),
+        (("\u0639\u0646\u0642\u062f\u0647", "\u0627\u0644\u062a\u062c\u0645\u064a\u0639", "\u062a\u062c\u0645\u064a\u0639"), "clustering"),
+        (("\u0627\u0644\u0645\u0631\u0628\u0639\u0627\u062a", "\u0627\u0644\u0635\u0646\u0627\u062f\u064a\u0642"), "bounding boxes"),
+        (("\u0631\u0627\u0633 \u0627\u0644\u0635\u0641\u062d\u0647", "\u062a\u0630\u064a\u064a\u0644", "\u0647\u0627\u0645\u0634"), "header footer"),
+    ]
+    fast_expansions = []
+    for variants, expansion in fast_mappings:
+        for term in variants:
+            normalized_term = normalize_search_text(term)
+            compact_term = "".join(normalized_term.split())
+            if normalized_term in normalized or compact_term in normalized_compact:
+                fast_expansions.append(expansion)
+                break
+    mappings = [
+        (("دي بي سكان", "ديبيسكان", "dbscan"), "DBSCAN density based clustering headers footers bounding boxes"),
+        (("كثافه", "الكثافه"), "density"),
+        (("عنقده", "التجميع", "تجميع"), "clustering"),
+        (("المربعات", "الصناديق"), "bounding boxes"),
+        (("راس الصفحه", "تذييل", "هامش"), "header footer"),
+    ]
+    expansions: list[str] = fast_expansions
+    for variants, expansion in mappings:
+        for term in variants:
+            normalized_term = normalize_search_text(term)
+            compact_term = "".join(normalized_term.split())
+            if normalized_term in normalized or compact_term in normalized_compact:
+                expansions.append(expansion)
+                break
+    return expansions
 
 
 async def bilingual_query_expansion(query: str) -> str:
@@ -345,6 +450,31 @@ async def rag_interactive(req: InteractiveRequest) -> InteractiveResponse:
     if not chunks and rewritten != req.user_message:
         chunks = await retrieve(req.collection, req.user_message, req.top_k, req.rerank_top_k)
     retrieval_ms = elapsed_ms(retrieval_started)
+    if not chunks:
+        answer = fallback_grounded_answer(req.user_message, chunks, language, error="no retrieved context")
+        session_store.append_message(req.session_id, "user", req.user_message)
+        session_store.append_message(req.session_id, "assistant", answer)
+        from .schemas import InteractiveResponse as IR, SessionMessage as SM
+        session_history = [SM(role=m["role"], text=m["text"]) for m in session_store.get_history(req.session_id)]
+        return IR(
+            session_id=req.session_id,
+            turn=turn,
+            query=req.user_message,
+            rewritten_query=rewritten,
+            language_detected=language,
+            answer=answer,
+            citations=[],
+            sources=[],
+            session_history=session_history,
+            latency_ms={
+                "query_rewrite": rewrite_ms,
+                "retrieval": retrieval_ms,
+                "rerank": 0.0,
+                "time_to_first_token": 0.0,
+                "generation_total": 0.0,
+                "total": elapsed_ms(started),
+            },
+        )
 
     context, citations_map = build_context(chunks)
     citation_lines = "\n".join(f"[{i+1}] => {m['source']} p.{m['page']}" for i, m in enumerate(citations_map))
@@ -359,41 +489,45 @@ async def rag_interactive(req: InteractiveRequest) -> InteractiveResponse:
 
     generation_started = time.perf_counter()
     try:
-        answer = await interactive_answer(
-            req.user_message,
-            rewritten,
-            previous_history,
-            full_context,
-            language=language,
+        answer = await asyncio.wait_for(
+            interactive_answer(
+                req.user_message,
+                rewritten,
+                previous_history,
+                full_context,
+                language=language,
+            ),
+            timeout=settings.generation_timeout_seconds,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc) or repr(exc)) from exc
+        answer = fallback_grounded_answer(req.user_message, chunks, language, error=str(exc) or repr(exc))
     generation_ms = elapsed_ms(generation_started)
 
     session_store.append_message(req.session_id, "user", req.user_message)
     session_store.append_message(req.session_id, "assistant", answer)
 
     followups = []
-    try:
-        followup_prompt = (
-            "Given the conversation and answer, suggest up to 3 concise follow-up questions. "
-            "They should be useful next questions for this same knowledge bank. Return as newline-separated items.\n\n"
-            f"Conversation:\n{conversation_text}\n\n"
-            f"Latest question:\n{req.user_message}\n\n"
-            f"Answer:\n{answer}\n"
-        )
-        text = await complete_prompt(
-            followup_prompt,
-            system="Suggest follow-up questions for a user based on the provided answer.",
-            temperature=0.7,
-            max_tokens=128,
-        )
-        for line in text.splitlines():
-            line = line.strip().lstrip("-0123456789. ")
-            if line:
-                followups.append({"question": line})
-    except Exception:
-        pass
+    if settings.enable_followup_generation:
+        try:
+            followup_prompt = (
+                "Given the conversation and answer, suggest up to 3 concise follow-up questions. "
+                "They should be useful next questions for this same knowledge bank. Return as newline-separated items.\n\n"
+                f"Conversation:\n{conversation_text}\n\n"
+                f"Latest question:\n{req.user_message}\n\n"
+                f"Answer:\n{answer}\n"
+            )
+            text = await complete_prompt(
+                followup_prompt,
+                system="Suggest follow-up questions for a user based on the provided answer.",
+                temperature=0.7,
+                max_tokens=128,
+            )
+            for line in text.splitlines():
+                line = line.strip().lstrip("-0123456789. ")
+                if line:
+                    followups.append({"question": line})
+        except Exception:
+            pass
 
     from .schemas import InteractiveResponse as IR, FollowUpQuestion as FU, SessionMessage as SM
 
@@ -409,10 +543,13 @@ async def rag_interactive(req: InteractiveRequest) -> InteractiveResponse:
         citations=build_citations(chunks),
         sources=chunks,
         followups=fu_objs,
+        suggested_followups=[item.question for item in fu_objs],
         session_history=session_history,
         latency_ms={
             "query_rewrite": rewrite_ms,
             "retrieval": retrieval_ms,
+            "rerank": 0.0,
+            "time_to_first_token": generation_ms,
             "generation_total": generation_ms,
             "total": elapsed_ms(started),
         },
@@ -423,6 +560,18 @@ async def rag_interactive(req: InteractiveRequest) -> InteractiveResponse:
 def clear_interactive_session(session_id: str) -> dict:
     session_store.clear_session(session_id)
     return {"status": "cleared", "session_id": session_id}
+
+
+@app.delete("/v1/rag/interactive/clear_all")
+def clear_all_interactive_sessions() -> dict:
+    """Clear all interactive session histories from the in-memory store."""
+    try:
+        session_store.clear_all()
+    except Exception:
+        # defensive: fallback to iterating existing keys
+        for sid in list(session_store._store.keys()):
+            session_store.clear_session(sid)
+    return {"status": "cleared_all"}
 
 
 async def interactive_answer(
@@ -445,7 +594,7 @@ async def interactive_answer(
         f"Standalone retrieval query: {rewritten_query}\n\n"
         "Use this exact format:\n"
         "Summary:\n"
-        "- Direct answer in 1-2 short sentences.\n\n"
+        "- Direct answer in one short sentence.\n\n"
         "Conversation Context Used:\n"
         "- State how prior turns affected the answer, or write \"None\".\n\n"
         "Key Points:\n"
@@ -453,8 +602,9 @@ async def interactive_answer(
         "2. Second grounded point with citation.\n\n"
         "Missing Or Not Found:\n"
         "- State missing information, or write \"None\".\n"
+        "Keep the answer under 90 words.\n"
     )
-    return await complete_prompt(prompt, system=system, temperature=0.2, max_tokens=700)
+    return await complete_prompt(prompt, system=system, temperature=0.2, max_tokens=settings.max_generation_tokens)
 
 
 def format_history(history: list[dict]) -> str:
@@ -476,13 +626,91 @@ def build_citations(chunks: list[SourceChunk]) -> list[Citation]:
     for idx, chunk in enumerate(chunks, start=1):
         citations.append(Citation(
             id=idx,
-            doc_id=chunk.source,
-            chunk_id=chunk.id,
+            doc_id=doc_identifier(chunk.source),
+            chunk_id=chunk_identifier(chunk.source, chunk.id),
             page=chunk.page,
             relevance=chunk.score,
             snippet=chunk.text[:320],
         ))
     return citations
+
+
+def fallback_grounded_answer(question: str, chunks: list[SourceChunk], language: str, *, error: str) -> str:
+    if not chunks:
+        if language == "ar":
+            return (
+                "Summary:\n"
+                "- لم يتم العثور على محتوى مطابق في المستندات المتاحة.\n\n"
+                "Key Points:\n"
+                "1. لم تُرجع عملية الاسترجاع أي مقاطع داعمة لهذا السؤال.\n\n"
+                "Missing Or Not Found:\n"
+                f"- خدمة التوليد اللغوي غير متاحة حاليا: {error}\n"
+            )
+        return (
+            "Summary:\n"
+            "- No matching supporting content was found in the indexed documents.\n\n"
+            "Key Points:\n"
+            "1. Retrieval did not return grounded chunks for this question.\n\n"
+            "Missing Or Not Found:\n"
+            f"- The language model service is currently unavailable: {error}\n"
+        )
+
+    top_chunks = chunks[:3]
+    summary_bits = [chunk.text.strip().replace("\n", " ")[:220] for chunk in top_chunks if chunk.text.strip()]
+    summary_text = " ".join(summary_bits)[:500].strip()
+    if language == "ar":
+        points = "\n".join(
+            f"{idx}. مستند مسترجع من الصفحة {chunk.page} في {document_title(chunk.source)} [{idx}]."
+            for idx, chunk in enumerate(top_chunks, start=1)
+        )
+        return (
+            "Summary:\n"
+            f"- تم العثور على مقاطع ذات صلة، لكن خدمة التوليد غير متاحة حاليا. أقرب محتوى مسترجع: {summary_text}.\n\n"
+            "Key Points:\n"
+            f"{points}\n\n"
+            "Missing Or Not Found:\n"
+            f"- تعذر إكمال التوليد من نموذج اللغة حاليا: {error}\n"
+        )
+
+    points = "\n".join(
+        f"{idx}. Retrieved supporting content from page {chunk.page} in {document_title(chunk.source)} [{idx}]."
+        for idx, chunk in enumerate(top_chunks, start=1)
+    )
+    return (
+        "Summary:\n"
+        f"- Relevant chunks were retrieved, but the language model service is currently unavailable. Closest grounded content: {summary_text}.\n\n"
+        "Key Points:\n"
+        f"{points}\n\n"
+        "Missing Or Not Found:\n"
+        f"- Could not complete final generation because the language model service is unavailable: {error}\n"
+    )
+
+
+def format_quick_result(result: dict) -> dict:
+    source = str(result.get("source") or result.get("doc_id") or "")
+    chunk_id = int(result.get("chunk_id", 0))
+    return {
+        "doc_id": doc_identifier(source),
+        "chunk_id": chunk_identifier(source, chunk_id),
+        "title": document_title(source),
+        "snippet": str(result.get("snippet", "")),
+        "score": float(result.get("score", 0.0)),
+        "source": source,
+        "page": int(result.get("page", 0)),
+    }
+
+
+def doc_identifier(source: str) -> str:
+    stem = Path(source).stem
+    return safe_filename(stem).replace("-", "_") or "document"
+
+
+def chunk_identifier(source: str, chunk_id: int) -> str:
+    return f"{doc_identifier(source)}#{chunk_id}"
+
+
+def document_title(source: str) -> str:
+    return Path(source).stem.replace("_", " ").replace("-", " ").strip() or "Untitled"
 
 
 def elapsed_ms(started: float) -> float:

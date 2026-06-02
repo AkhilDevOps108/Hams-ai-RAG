@@ -1,197 +1,159 @@
-# HamsAI Arabic-English Cross-Lingual RAG
+# HamsAI RAG Backend
 
-HamsAI RAG is a working Arabic-English retrieval augmented generation system for PDF documents. It supports fast keyword lookup, grounded single-turn RAG answers, and multi-turn interactive AI search with citations.
+FastAPI backend for HamsAI Arabic-English cross-lingual PDF search. It provides ingestion, local indexing, Quick Search, Smart AI Search, and Interactive AI Search over the same Knowledge Bank.
 
-The final submission path uses open-source/self-hosted model services:
+## Modes
 
-- Generator LLM: `NGen-4OW-4B-Thinking`, served from a GPU VM through vLLM's OpenAI-compatible API.
-- Embedding model: fine-tuned `Akhil109/bge-m3-enterprise`, published on Hugging Face at <https://huggingface.co/Akhil109/bge-m3-enterprise>.
-- Reranker: optional local/self-hosted reranker. If it is unavailable, the backend still runs hybrid dense + keyword retrieval.
-- Vector and keyword storage: local self-hosted files under `data/indexes`, plus Whoosh BM25 indexes.
+- Quick Search: keyword/BM25 search through Whoosh and cached lexical matching. No LLM and no embedding call.
+- Smart AI Search: hybrid retrieval using BM25 plus dense embeddings, then grounded generation with citations.
+- Interactive AI Search: session-based conversational RAG with local query rewriting by default, citations, follow-ups, and the same retrieval/generation backbone.
 
-The embedding training notebook is available here:
+## Current Demo Defaults
 
-<https://colab.research.google.com/drive/1zlQeCn5lDH2DuLu9XgojcjA_yneO7G7f?usp=sharing>
+The current demo is tuned for a laptop frontend plus remote services:
 
-## What It Achieves
+- `LLM_PROVIDER=tnsa`
+- `LLM_MODEL=NGen-4.1`
+- `ENABLE_DENSE_RETRIEVAL=1`
+- `rerank_top_k=0`, so reranking is skipped
+- `top_k=3` from the frontend for Smart/Interactive
+- `MAX_CONTEXT_CHARS=1800`
+- `MAX_GENERATION_TOKENS=180`
+- `RETRIEVAL_POOL_SIZE=8`
 
-- Arabic -> Arabic retrieval and answering.
-- English -> English retrieval and answering.
-- Arabic query -> English document retrieval and answer generation.
-- English query -> Arabic document retrieval and answer generation.
-- Mixed Arabic/English and code-switched queries.
-- PDF upload from the UI.
-- Quick Search with exact keyword matching, Arabic normalization, and highlighted snippets.
-- Smart AI Search with hybrid retrieval, citations, and structured grounded answers.
-- Interactive AI Search with session memory, standalone query rewriting, citations, follow-up suggestions, and a clear-chat action.
-- Local persisted indexes that can be deleted and rebuilt per collection.
+This makes demos lighter because the API-key NGen provider can be slow. For final deployment, switch to `LLM_PROVIDER=vllm` and a self-hosted EC2/GPU vLLM endpoint.
 
-## Current Limitations
-
-- Latency is higher than a hosted commercial API because the system calls self-hosted services over external infrastructure. In local testing, Smart/Interactive RAG can take roughly 30-55 seconds depending on the GPU/CPU VM, network distance, model load, and answer length.
-- Quick Search is CPU-only and fast because it uses the local keyword index.
-- Smart/Interactive Search quality depends heavily on the indexed PDF quality. Some Arabic PDFs extract text in visually reversed or noisy order; the backend includes Arabic normalization and repair logic, but very noisy PDF extraction can still reduce retrieval accuracy.
-- Docker support is provided, but the system was primarily tested without Docker on the laptop because of local hardware/driver limitations. Docker can run the API and frontend, and can also run local GPU model servers when NVIDIA Docker is available.
-- The generator endpoint must be a real self-hosted open-source endpoint for final submission. Hosted paid/cloud APIs should not be used as the main generator/retriever/reranker.
-
-## Repository Layout
+## Retrieval Flow
 
 ```text
-backend-vllm-rag/
-  app/                   FastAPI RAG backend
-  benchmarks/            Cross-lingual retrieval cases
-  data/indexes/          Local vector + keyword indexes
-  data/uploads/          Uploaded PDFs
-  docs/screenshots/      UI test screenshots
-  scripts/               Evaluation and helper scripts
-  Dockerfile.api         Backend API container
-  docker-compose.yml     API, frontend, and optional local model services
-  .env.example           Self-hosted model endpoint template
+PDF ingest
+  -> text extraction and repair
+  -> chunks
+  -> embedding service
+  -> FAISS/vector index
+  -> Whoosh keyword index
 
-frontend/
-  src/                   React + Vite UI
-  Dockerfile             Static frontend container
-  .env                   Frontend API base URL
+Quick Search
+  -> lexical search only
+
+Smart/Interactive
+  -> query normalization and static bilingual expansion
+  -> BM25/keyword candidates
+  -> dense embedding candidates
+  -> RRF merge
+  -> optional reranker, currently skipped
+  -> grounded LLM answer
 ```
 
-## Architecture
-
-```text
-PDF upload / PDF path
-        |
-        v
-PDF text extraction + Arabic/English normalization
-        |
-        v
-Chunking
-        |
-        +--> Fine-tuned multilingual embeddings -> local vector index
-        |
-        +--> Whoosh BM25 keyword index
-
-Question
-        |
-        v
-Language detection + bilingual query expansion
-        |
-        v
-Hybrid retrieval: dense vectors + BM25
-        |
-        v
-Optional reranking
-        |
-        v
-Self-hosted NGen LLM
-        |
-        v
-Structured answer + citations + follow-up questions
-```
+For example, `دي بي سكان` is expanded with English hints such as `DBSCAN`, `density based clustering`, `headers`, `footers`, and `bounding boxes`, so it can retrieve English chunks even when the PDF text is not Arabic.
 
 ## Environment
 
-Copy the backend template:
+Copy the template:
 
 ```powershell
-cd backend-vllm-rag
 Copy-Item .env.example .env
 ```
 
-Edit `.env`:
+Current demo provider:
 
 ```env
-RAG_API_PORT=8080
-REQUEST_TIMEOUT=120
-MOCK_SERVICES=0
-
-LLM_PROVIDER=vllm
-LLM_BASE_URL=http://YOUR_NGEN_GPU_VM_IP:8000/v1
-LLM_MODEL=NGen-4OW-4B-Thinking
-
-EMBED_BASE_URL=http://YOUR_EMBEDDING_VM_IP:8001
-EMBED_MODEL=Akhil109/bge-m3-enterprise
-
-RERANK_BASE_URL=http://localhost:8002
-RERANK_MODEL=BAAI/bge-reranker-v2-m3
-
-HF_TOKEN=
+REQUEST_TIMEOUT=180
+LLM_PROVIDER=tnsa
+TNSA_BASE_URL=https://api.tnsaai.com
+TNSA_API_KEY=
+LLM_BASE_URL=
+LLM_MODEL=NGen-4.1
 ```
 
-`LLM_PROVIDER=vllm` means the backend calls an OpenAI-compatible vLLM server. The actual model is still the Hugging Face/open-source `NGen-4OW-4B-Thinking` model.
+Final self-hosted provider:
 
-The embedding service can expose either:
+```env
+LLM_PROVIDER=vllm
+LLM_BASE_URL=http://YOUR_NGEN_EC2_IP:8000/v1
+LLM_MODEL=NGen-4OW-4B-Thinking
+```
 
-- OpenAI-compatible `POST /embeddings`
-- Simple `POST /embed` with `{"text": "..."}` and response `{"embedding": [...], "dimension": 1024}`
+Embedding service:
 
-After changing the embedding model, delete and rebuild `data/indexes/<collection>` because old vectors belong to the previous embedding space.
+```env
+EMBED_BASE_URL=http://YOUR_EMBED_EC2_IP:8001
+EMBED_MODEL=Akhil109/bge-m3-enterprise
+```
 
-## Run Without Docker
+Retrieval/generation knobs:
 
-This is the path used for the laptop tests.
+```env
+ENABLE_DENSE_RETRIEVAL=1
+ENABLE_LLM_QUERY_EXPANSION=0
+ENABLE_LLM_REWRITE=0
+ENABLE_FOLLOWUP_GENERATION=1
+RETRIEVAL_POOL_SIZE=8
+MAX_CONTEXT_CHARS=1800
+MAX_GENERATION_TOKENS=180
+GENERATION_TIMEOUT_SECONDS=180
+```
 
-Backend:
+Reranker is currently skipped by requests that send `rerank_top_k=0`. To enable it later, run a reranker service and send a positive `rerank_top_k`.
+
+Never commit real API keys. Rotate any key exposed in local transcripts, screenshots, or shared files.
+
+## Embedding Endpoint Shapes
+
+The backend accepts these embedding server shapes:
+
+- `POST /embeddings`
+- `POST /v1/embeddings`
+- `POST /embed`
+
+The simple `/embed` endpoint should accept:
+
+```json
+{"text": "query text"}
+```
+
+and return:
+
+```json
+{"embedding": [0.1, 0.2]}
+```
+
+After changing the embedding model or endpoint, rebuild the collection index so stored chunk vectors match the new embedding space.
+
+## Run
 
 ```powershell
 cd backend-vllm-rag
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-faiss.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-Frontend:
-
-```powershell
-cd frontend
-npm install
-npm run dev
-```
-
-Open:
-
-```text
-http://localhost:5173
-```
-
-The frontend uses `frontend/.env`:
-
-```env
-VITE_API_BASE=http://localhost:8080
-```
-
-## Run With Docker
-
-Docker can run the API and frontend while using external self-hosted model endpoints from `.env`.
-
-```powershell
-cd backend-vllm-rag
-Copy-Item .env.example .env
-# Edit .env with your real LLM_BASE_URL and EMBED_BASE_URL.
-docker compose up --build
-```
-
-Open:
-
-```text
-Frontend: http://localhost:5173
-Backend:  http://localhost:8080/health
-```
-
-If you have NVIDIA Docker and want to run local model servers inside Compose, use the optional profile:
-
-```powershell
-docker compose --profile local-gpu up --build
-```
-
-This profile starts vLLM containers for the generator and embedding service. It requires a CUDA-capable GPU, NVIDIA drivers, and the NVIDIA container runtime.
+If FAISS is unavailable, skip `requirements-faiss.txt`; the backend falls back to NumPy vector search.
 
 ## API Examples
 
-Upload a PDF from the UI, or ingest by path:
+Health:
+
+```powershell
+curl.exe http://localhost:8080/health
+```
+
+Upload PDF:
+
+```powershell
+curl.exe -X POST http://localhost:8080/v1/ingest/upload `
+  -F "collection=hamsai" `
+  -F "file=@C:\path\to\file.pdf"
+```
+
+Ingest by path:
 
 ```powershell
 curl.exe -X POST http://localhost:8080/v1/ingest/pdf `
   -H "Content-Type: application/json" `
-  -d "{\"path\":\"C:\\path\\to\\document.pdf\",\"collection\":\"hamsai\"}"
+  -d "{\"path\":\"C:\\path\\to\\file.pdf\",\"collection\":\"hamsai\"}"
 ```
 
 Quick Search:
@@ -199,7 +161,15 @@ Quick Search:
 ```powershell
 curl.exe -X POST http://localhost:8080/v1/search/quick `
   -H "Content-Type: application/json" `
-  -d "{\"collection\":\"hamsai\",\"query\":\"prompt injection\",\"top_k\":5}"
+  -d "{\"collection\":\"hamsai\",\"query\":\"DBSCAN\",\"top_k\":5}"
+```
+
+Retrieval only, no LLM:
+
+```powershell
+curl.exe -X POST http://localhost:8080/v1/rag/search `
+  -H "Content-Type: application/json" `
+  -d "{\"collection\":\"hamsai\",\"query\":\"DBSCAN\",\"top_k\":3,\"rerank_top_k\":0}"
 ```
 
 Smart AI Search:
@@ -207,7 +177,7 @@ Smart AI Search:
 ```powershell
 curl.exe -X POST http://localhost:8080/v1/rag/query `
   -H "Content-Type: application/json" `
-  -d "{\"collection\":\"hamsai\",\"question\":\"حقن الأوامر what is this?\",\"top_k\":8,\"rerank_top_k\":4}"
+  -d "{\"collection\":\"hamsai\",\"question\":\"DBSCAN\",\"top_k\":3,\"rerank_top_k\":0}"
 ```
 
 Interactive AI Search:
@@ -215,87 +185,38 @@ Interactive AI Search:
 ```powershell
 curl.exe -X POST http://localhost:8080/v1/rag/interactive `
   -H "Content-Type: application/json" `
-  -d "{\"collection\":\"hamsai\",\"session_id\":\"session1\",\"message\":\"دي بي سكان what is this?\",\"top_k\":8,\"rerank_top_k\":4}"
+  -d "{\"collection\":\"hamsai\",\"session_id\":\"session1\",\"user_message\":\"دي بي سكان\",\"top_k\":3,\"rerank_top_k\":0}"
 ```
 
-Clear an interactive session:
+Clear session:
 
 ```powershell
 curl.exe -X DELETE http://localhost:8080/v1/rag/interactive/session1
 ```
 
-## Frontend Modes
+## Timing
 
-- Upload PDF: uploads and indexes PDFs into the selected collection.
-- Quick Search: low-latency BM25 keyword search with Arabic normalization and highlighted snippets.
-- Smart AI Search: full RAG answer from hybrid retrieval and the self-hosted LLM.
-- Interactive AI Search: chat-style RAG with session memory, query rewriting, citations, and follow-up suggestions.
+The API returns `latency_ms` for each mode.
+
+- Quick Search: preprocessing, search, total.
+- Smart AI Search: retrieval, rerank, time_to_first_token, generation_total, total.
+- Interactive AI Search: query_rewrite, retrieval, rerank, time_to_first_token, generation_total, total.
+
+`time_to_first_token` is approximated because the current response path is non-streaming. The frontend shows retrieval, generation, and total timing separately.
+
+Measured locally with the current remote embedding service, the embedding API call is about 1.6-1.7 seconds and local vector search is usually under a few milliseconds. API-key LLM generation can be much slower.
 
 ## Evaluation
 
-Run the cross-lingual retrieval benchmark after indexing the required PDFs:
-
 ```powershell
-cd backend-vllm-rag
 .\.venv\Scripts\python.exe scripts\eval_crosslingual.py --pass-at 5
 ```
 
-The benchmark cases live in:
+Additional benchmark scripts live in `benchmarks/`.
 
-```text
-benchmarks/crosslingual_cases.json
-```
+## Notes
 
-One verified run after indexing the demo PDFs produced:
-
-```json
-{
-  "cases": 4,
-  "recall_at_5": 1.0,
-  "mrr": 1.0
-}
-```
-
-For final grading, rebuild the index with the final Arabic and English PDFs, then report Recall@5 and MRR again.
-
-## Screenshots
-
-Quick Search with Arabic keyword highlighting:
-
-![Arabic keyword search](docs/screenshots/arabic-keyword-search.jpg)
-
-Smart AI Search answering an Arabic keyword from an Arabic PDF:
-
-![Arabic keyword Smart AI Search](docs/screenshots/arabic-keyword-smart-ai-search.jpg)
-
-Arabic query retrieving an English PDF answer:
-
-![Arabic query English answer](docs/screenshots/arabic-query-english-answer.jpg)
-
-Interactive AI Search retrieving English PDF context from an Arabic word/query:
-
-![Arabic word English retrieval interactive](docs/screenshots/arabic-word-english-retrieval-interactive.jpg)
-
-Interactive chat UI with memory and follow-ups:
-
-![Interactive search normal](docs/screenshots/interactive-search-normal.jpg)
-
-PDF source verification for the same Arabic term:
-
-![PDF search same word](docs/screenshots/pdf-search-same-word.jpg)
-
-Quick Search English/Arabic mixed retrieval:
-
-![Quick search](docs/screenshots/quick-search.jpg)
-
-Smart AI Search grounded answer:
-
-![Smart AI Search](docs/screenshots/smart-ai-search.jpg)
-
-## Notes For Reviewers
-
-- No hosted vector database is required.
-- No hosted commercial generator is required for final execution.
-- The system can be run with external self-hosted EC2/VM endpoints for LLM and embeddings, which is still self-hosted infrastructure.
-- `MOCK_SERVICES=1` exists only for API smoke testing. Do not use mock mode for final quality evaluation.
-- If Docker is unavailable on the laptop, run the backend and frontend directly and point `.env` to the self-hosted model endpoints.
+- Quick Search remains a real keyword engine path and does not use embeddings.
+- Smart/Interactive use dense retrieval by default.
+- Reranking is optional and currently skipped for demo speed.
+- Use a self-hosted vLLM endpoint for final submission instead of the API-key provider.
